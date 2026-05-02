@@ -126,11 +126,11 @@ export default function ARTryOnScreen() {
 
   // Process detected pose frame on JS thread
   const onPoseDetected = (poseMap: any) => {
-    // vision-camera-pose-detector returns an array of objects for humans
-    if (!poseMap || poseMap.length === 0) return;
+    // The native module returns a single dictionary object of landmarks, not an array
+    if (!poseMap || !poseMap.leftShoulder) return;
     
     // Convert to our format (MLKit maps to our 33 landmarks)
-    const person = poseMap[0];
+    const person = poseMap;
     
     // Create an array mapping the dict of landmarks back to MediaPipe's 33 index array format
     // MLKit has standard names like 'leftShoulder', 'rightShoulder', map them to indices:
@@ -141,18 +141,12 @@ export default function ARTryOnScreen() {
     // Map available points
     const mapPoint = (index: number, name: string) => {
       if (person[name]) {
-        // MLKit returns coordinates in image space, we normalize them to [0,1]
-        // Actually, LandmarkNormalizer handles this if we pass screen coordinates, 
-        // but we need to know the frame dimensions. Let's assume the component handles aspect ratio via normalizeLandmarks 
-        // where we pass SCREEN_WIDTH and SCREEN_HEIGHT. MLKit returns coordinates in frame space. 
-        // For simplicity, we just pass the raw MLKit coordinates normalized.
-        
         // vision-camera-pose-detector standardizes points to frame dimensions
         rawLandmarks[index] = {
            x: person[name].x,
            y: person[name].y,
            z: person[name].z || 0,
-           visibility: person[name].inFrameLikelihood || 1,
+           visibility: person[name].confidence || 0,
         };
       }
     };
@@ -187,6 +181,8 @@ export default function ARTryOnScreen() {
 
   const onPoseDetectedJS = Worklets.createRunOnJS(onPoseDetected);
 
+  // MOCK POSE - Removed since real webcam is working!
+
   // Real frame processor worklet
   const frameProcessor = useFrameProcessor((frame) => {
     'worklet';
@@ -196,9 +192,9 @@ export default function ARTryOnScreen() {
         onPoseDetectedJS(pose);
       }
     } catch (e) {
-      // Native pose detection plugin unavailable (e.g. emulator)
+      // Native pose detection plugin unavailable
     }
-  }, [selectedGarment]);
+  }, [selectedGarment, device]);
 
   const nextGarment = () => {
     setSelectedGarmentIndex(i => (i + 1) % SAMPLE_GARMENTS.length);
@@ -284,7 +280,6 @@ export default function ARTryOnScreen() {
       return null;
     }
 
-    // fallback to old 2D placeholder if no model URI exists
     if (!selectedGarment.modelUri) {
       const centerX = ((transform.position.x + 1) / 2) * SCREEN_WIDTH;
       const centerY = ((1 - transform.position.y) / 2) * SCREEN_HEIGHT;
@@ -329,27 +324,32 @@ export default function ARTryOnScreen() {
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#000" />
 
-      {/* Real Camera Feed */}
-      {hasPermission && device ? (
-        <Camera
-          style={StyleSheet.absoluteFill}
-          device={device}
-          isActive={isFocused}
-          frameProcessor={frameProcessor}
-          format={device.formats.find(f => f.videoWidth <= 1080)} // Choose lower res for performance
-        />
-      ) : (
-        <View style={styles.cameraPlaceholder}>
-          <Text style={styles.cameraPlaceholderText}>📷 Need Camera Access</Text>
-          <Text style={styles.cameraSubText}>
-            {!hasPermission ? 'Please grant camera permission' : 'No camera device found'}
-          </Text>
-        </View>
-      )}
+      {/* Layer 1: Real Camera Feed (Dedicated Surface) */}
+      <View style={[styles.cameraContainer, { transform: [{scaleX: -1}] }]}>
+        {hasPermission && device ? (
+          <Camera
+            style={StyleSheet.absoluteFill}
+            device={device}
+            isActive={isFocused}
+            frameProcessor={frameProcessor}
+            pixelFormat="yuv"
+            format={device.formats.find(f => f.videoWidth <= 480) || device.formats.find(f => f.videoWidth <= 720)}
+          />
+        ) : (
+          <View style={styles.cameraPlaceholder}>
+            <Text style={styles.cameraPlaceholderText}>📷 Need Camera Access</Text>
+            <Text style={styles.cameraSubText}>
+              {!hasPermission ? 'Please grant camera permission' : 'No camera device found'}
+            </Text>
+          </View>
+        )}
+      </View>
 
-      {/* AR Overlays */}
-      {renderGarmentOverlay()}
-      {renderSkeletonOverlay()}
+      {/* Layer 2: AR Overlays (3D & Skeleton) */}
+      <View style={styles.overlayContainer} pointerEvents="none">
+        {renderGarmentOverlay()}
+        {renderSkeletonOverlay()}
+      </View>
 
       {/* Top Bar */}
       <View style={styles.topBar}>
@@ -640,5 +640,14 @@ const styles = StyleSheet.create({
     fontSize: FONTS.sizes.xs,
     color: COLORS.white,
     fontWeight: '600',
+  },
+  // Container Layers
+  cameraContainer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 1,
+  },
+  overlayContainer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 2,
   },
 });
